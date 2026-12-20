@@ -286,13 +286,6 @@ BEGIN
         IF v_sender_balance < NEW.amount THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Insufficient balance';
         END IF;
-        IF NOT EXISTS (
-            SELECT 1 FROM bank_accounts ba
-            INNER JOIN banks b ON b.bank_id = ba.bank_id
-            WHERE ba.wallet_id = NEW.sender_id AND ba.status = 'SUCCESS' AND b.is_valid = TRUE
-        ) THEN
-            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Sender wallet must be linked to an active partner bank';
-        END IF;
     END IF;
 
     IF NEW.receiver_id IS NOT NULL THEN
@@ -304,13 +297,6 @@ BEGIN
         END IF;
         IF v_receiver_status <> 'ACTIVE' THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Receiver wallet is locked';
-        END IF;
-        IF NOT EXISTS (
-            SELECT 1 FROM bank_accounts ba
-            INNER JOIN banks b ON b.bank_id = ba.bank_id
-            WHERE ba.wallet_id = NEW.receiver_id AND ba.status = 'SUCCESS' AND b.is_valid = TRUE
-        ) THEN
-            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Receiver wallet must be linked to an active partner bank';
         END IF;
     END IF;
 
@@ -351,13 +337,12 @@ BEGIN
                 SIGNAL SQLSTATE '45000'
                     SET MESSAGE_TEXT = 'Wallets have different currencies: convert the money to the same currency (use the exchange quote) before transferring';
             END IF;
-            -- Different currencies: the rate must be the stored provider rate (not older than 24h; fetched_at is UTC)
-            -- and the amounts must follow it exactly: received = round(amount*rate,2) - 1% fee on the converted amount.
+            -- Different currencies: use the current administrator-maintained database rate.
             SELECT rate, fetched_at INTO v_stored_rate, v_rate_time
               FROM currency_exchange_rates
              WHERE base_currency = v_sender_currency AND quote_currency = v_receiver_currency;
-            IF v_stored_rate IS NULL OR v_rate_time < UTC_TIMESTAMP() - INTERVAL 24 HOUR THEN
-                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A current exchange rate is unavailable';
+            IF v_stored_rate IS NULL OR v_stored_rate <= 0 THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'An administrator-configured exchange rate is unavailable';
             END IF;
             IF NEW.exchange_rate <> v_stored_rate OR NEW.received_amount IS NULL OR NEW.conversion_fee < 0
                OR NOT (NEW.source_currency <=> v_sender_currency) OR NOT (NEW.target_currency <=> v_receiver_currency)
@@ -406,9 +391,7 @@ BEGIN
     DECLARE v_sender_balance DECIMAL(15,2) DEFAULT NULL;
     DECLARE v_sender_remaining DECIMAL(15,2) DEFAULT NULL;
     DECLARE v_receiver_status VARCHAR(10) DEFAULT NULL;
-    DECLARE v_bank_id BIGINT UNSIGNED DEFAULT NULL;
     DECLARE v_target_amount DECIMAL(15,2) DEFAULT 0.00;
-    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_bank_id = NULL;
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
     BEGIN
         SET @allow_balance_update = 0;
@@ -435,29 +418,12 @@ BEGIN
             IF NEW.type = 'TRANSFER' AND v_sender_remaining < NEW.amount THEN
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Weekly transfer limit exceeded';
             END IF;
-            -- Lock and re-check a cooperating bank at settlement time.
-            SET v_bank_id = NULL;
-            SELECT b.bank_id INTO v_bank_id
-              FROM bank_accounts ba INNER JOIN banks b ON b.bank_id = ba.bank_id
-             WHERE ba.wallet_id = NEW.sender_id AND ba.status = 'SUCCESS' AND b.is_valid = TRUE
-             ORDER BY ba.bank_account_id LIMIT 1 FOR UPDATE;
-            IF v_bank_id IS NULL THEN
-                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Sender wallet has no active partner bank link';
-            END IF;
         END IF;
 
         IF NEW.receiver_id IS NOT NULL THEN
             SELECT status INTO v_receiver_status FROM wallets WHERE wallet_id = NEW.receiver_id FOR UPDATE;
             IF v_receiver_status <> 'ACTIVE' THEN
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Receiver wallet is locked';
-            END IF;
-            SET v_bank_id = NULL;
-            SELECT b.bank_id INTO v_bank_id
-              FROM bank_accounts ba INNER JOIN banks b ON b.bank_id = ba.bank_id
-             WHERE ba.wallet_id = NEW.receiver_id AND ba.status = 'SUCCESS' AND b.is_valid = TRUE
-             ORDER BY ba.bank_account_id LIMIT 1 FOR UPDATE;
-            IF v_bank_id IS NULL THEN
-                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Receiver wallet has no active partner bank link';
             END IF;
         END IF;
 

@@ -14,7 +14,6 @@ from src.config.settings import get_settings
 from src.config.database.connection import get_db_connection
 from src.container import build_controllers
 from src.common.errors import ServiceError
-from src.common.fx_rates import refresh_fx_rates, get_rate
 
 app = FastAPI(title="E-Wallet REST API", version="1.5.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -73,22 +72,15 @@ def run(operation, authorization=None, body=None):
             if operation == "deposit": return c.transactions.deposit(uid, body.get("wallet_id"), body.get("amount"))
             if operation == "withdraw": return c.transactions.withdraw(uid, body.get("wallet_id"), body.get("amount"))
             if operation == "transfer":
-                # Refresh rates server-side immediately before a cross-currency transfer.
+                # Cross-currency conversion uses the administrator-maintained DB rate.
                 sender_id, receiver_id = int(body.get("sender_id")), int(body.get("receiver_id"))
-                pair_rows = c.wallets.wallet_repo.call("sp_wallet_get_currency_pair", (sender_id, receiver_id))
-                currencies = {r["wallet_id"]: r["currency"] for r in pair_rows}
-                if sender_id in currencies and receiver_id in currencies and currencies[sender_id] != currencies[receiver_id]:
-                    try:
-                        refresh_fx_rates(c.transactions.conn)
-                    except Exception as exc:
-                        raise HTTPException(503, "Live exchange-rate service is unavailable; no transfer was made.") from exc
                 return c.transactions.transfer(uid, sender_id, receiver_id, body.get("amount"))
             if operation == "exchange_quote":
                 sender_id, receiver_id = int(body.get("sender_id")), int(body.get("receiver_id"))
                 amount = Decimal(str(body.get("amount")))
                 if not amount.is_finite() or amount <= 0:
                     raise HTTPException(400, "Amount must be greater than zero.")
-                pair_rows = c.wallets.wallet_repo.call("sp_wallet_get_currency_pair", (sender_id, receiver_id))
+                pair_rows = c.wallets.get_currency_pair(sender_id, receiver_id)
                 rows = {r["wallet_id"]: r for r in pair_rows}
                 if sender_id not in rows or receiver_id not in rows:
                     raise ServiceError("WALLET_NOT_FOUND", "The sender or receiver wallet does not exist.")
@@ -98,11 +90,7 @@ def run(operation, authorization=None, body=None):
                 if base == quote:
                     rate = 1.0; fee = 0.0; received = round(amount, 2); provider = "same-currency"
                 else:
-                    try:
-                        refresh_fx_rates(c.transactions.conn)
-                    except Exception as exc:
-                        raise HTTPException(503, "Live exchange-rate service is unavailable; no quote was created.") from exc
-                    fx = get_rate(c.transactions.conn, base, quote)
+                    fx = c.transactions.get_exchange_rate(base, quote)
                     rate, provider, fetched_at = float(fx[0]), fx[1], fx[2]
                     gross = (amount * Decimal(str(rate))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                     fee = (gross * Decimal("0.01")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -138,6 +126,8 @@ def run(operation, authorization=None, body=None):
             if operation == "admin_create_partner_bank": return a.create_partner_bank(uid, body.get("name"))
             if operation == "admin_set_partner_bank_valid": return a.set_partner_bank_valid(uid, body.get("bank_id"), body.get("is_valid"))
             if operation == "admin_bank_statistics": return a.bank_statistics(uid)
+            if operation == "admin_fx_rates": return a.list_fx_rates(uid)
+            if operation == "admin_set_fx_rate": return a.set_fx_rate(uid, body.get("base_currency"), body.get("quote_currency"), body.get("rate"))
             if operation == "admin_system_statistics": return a.system_statistics(uid)
             # Composite read endpoints reduce Cloudflare round-trips on high-latency links.
             if operation == "dashboard_summary":
@@ -165,7 +155,7 @@ def health():
             "user_profile", "save_user_profile", "banks", "bank_accounts",
             "statistics", "admin_bank_accounts", "admin_partner_banks",
             "admin_create_partner_bank", "admin_set_partner_bank_valid", "unlink_bank", "admin_bank_statistics",
-            "admin_system_statistics", "admin_transaction_detail", "admin_user_profiles",
+            "admin_system_statistics", "admin_transaction_detail", "admin_user_profiles", "admin_fx_rates", "admin_set_fx_rate",
             "dashboard_summary", "bank_page_data", "multi_currency_fx", "live_exchange_quote",
         ],
     }

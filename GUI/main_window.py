@@ -23,6 +23,7 @@ from GUI.pages.admin.system_overview_page import AdminOverviewPage
 from GUI.pages.admin.bank_accounts_page import AdminBankAccountsPage
 from GUI.pages.admin.bank_statistics_page import AdminBankStatisticsPage
 from GUI.pages.admin.partner_banks_page import AdminPartnerBanksPage
+from GUI.pages.admin.fx_rates_page import AdminFxRatesPage
 from GUI.pages.admin.user_profile_page import AdminUserProfilePage
 from GUI.widgets.sidebar import Sidebar
 from GUI.widgets.toast import notify
@@ -38,6 +39,7 @@ PAGE_TITLES = {
     "admin_user_profile": "Customer profiles", "admin_wallets": "Wallet operations",
     "admin_transactions": "All transactions", "admin_audit": "Audit trail",
     "admin_bank_accounts": "Bank connections", "admin_partner_banks": "Partner bank management",
+    "admin_fx_rates": "Exchange-rate management",
     "admin_bank_statistics": "Partner bank analytics",
 }
 
@@ -124,6 +126,7 @@ class MainWindow(QMainWindow):
                 "admin_audit": AdminAuditLogsPage(self.api, self.state),
                 "admin_bank_accounts": AdminBankAccountsPage(self.api, self.state),
                 "admin_partner_banks": AdminPartnerBanksPage(self.api, self.state),
+                "admin_fx_rates": AdminFxRatesPage(self.api, self.state),
                 "admin_bank_statistics": AdminBankStatisticsPage(self.api, self.state),
             })
         for key, page in self.pages.items():

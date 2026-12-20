@@ -169,3 +169,29 @@ class AdminService:
     @admin_action("View system statistics")
     def system_statistics(self, admin_id):
         return self.stats_repo.system_statistics()
+
+    @admin_action("View exchange rates")
+    def list_fx_rates(self, admin_id):
+        with self.conn.cursor() as cur:
+            cur.callproc("sp_fx_rate_admin_list")
+            rows = cur.fetchall()
+            while cur.nextset(): pass
+        return rows
+
+    @admin_action("Update exchange rate")
+    def set_fx_rate(self, admin_id, base_currency, quote_currency, rate):
+        from decimal import Decimal, InvalidOperation
+        base = str(base_currency or "").strip().upper()
+        quote = str(quote_currency or "").strip().upper()
+        if base not in ("USD", "EUR", "VND") or quote not in ("USD", "EUR", "VND") or base == quote:
+            raise ServiceError("FX_PAIR_INVALID", "Choose two different supported currencies.")
+        try:
+            value = Decimal(str(rate))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ServiceError("FX_RATE_INVALID", "Exchange rate must be a positive number.")
+        if not value.is_finite() or value <= 0 or value > Decimal("9999999999"):
+            raise ServiceError("FX_RATE_INVALID", "Exchange rate must be a positive number.")
+        with self.conn.cursor() as cur:
+            cur.callproc("sp_fx_rate_admin_set", (base, quote, str(value)))
+            while cur.nextset(): pass
+        return {"base_currency": base, "quote_currency": quote, "rate": str(value), "provider": "admin"}

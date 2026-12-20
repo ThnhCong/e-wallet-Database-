@@ -9,7 +9,7 @@ class WalletPage(Page):
     def __init__(self, api, state, parent=None):
         super().__init__("My wallets", "Create and review wallets. Transfer limits are set by the database.", parent)
         self.api, self.state = api, state
-        self.currency = make_combo(["VND", "USD"])
+        self.currency = make_combo(["VND", "USD", "EUR"])
         add_form(self, [("New wallet currency", self.currency)])
         self.layout.addWidget(make_button("Create wallet", self.create_wallet))
         self.table = add_table(self, [

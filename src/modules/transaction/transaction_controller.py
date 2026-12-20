@@ -4,6 +4,9 @@ class TransactionController:
     def __init__(self, transaction_service):
         self.transaction_service = transaction_service
 
+    def get_exchange_rate(self, base_currency, quote_currency):
+        return self.transaction_service.get_exchange_rate(base_currency, quote_currency)
+
     def deposit(self, user_id, wallet_id, amount):
         return self.transaction_service.deposit(user_id, wallet_id, amount)
 

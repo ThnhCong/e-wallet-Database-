@@ -405,6 +405,7 @@ DELIMITER ;
 
 -- ==================== assignment_procedures.sql (currency-aware) ====================
 -- Currency-aware transfer procedure. Rates are refreshed by the REST API immediately before call.
+-- Currency-aware transfer procedure. Rates are refreshed by the REST API immediately before call.
 USE ewallet;
 DROP PROCEDURE IF EXISTS sp_ChuyenTien;
 DROP PROCEDURE IF EXISTS sp_SaoKe;
@@ -416,6 +417,9 @@ CREATE PROCEDURE sp_ChuyenTien(
 )
 BEGIN
     DECLARE v_sender_balance DECIMAL(15,2);
+    DECLARE v_receiver_balance DECIMAL(15,2);
+    DECLARE v_sender_user_id BIGINT UNSIGNED;
+    DECLARE v_receiver_user_id BIGINT UNSIGNED;
     DECLARE v_sender_status VARCHAR(10);
     DECLARE v_receiver_status VARCHAR(10);
     DECLARE v_sender_currency VARCHAR(3);
@@ -437,12 +441,18 @@ BEGIN
     END IF;
     START TRANSACTION;
     IF p_nguon < p_dich THEN
-        SELECT balance,status,currency,remain_limit_week INTO v_sender_balance,v_sender_status,v_sender_currency,v_remaining
+        SELECT balance,status,currency,remain_limit_week,user_id
+          INTO v_sender_balance,v_sender_status,v_sender_currency,v_remaining,v_sender_user_id
           FROM wallets WHERE wallet_id=p_nguon FOR UPDATE;
-        SELECT status,currency INTO v_receiver_status,v_receiver_currency FROM wallets WHERE wallet_id=p_dich FOR UPDATE;
+        SELECT status,currency,balance,user_id
+          INTO v_receiver_status,v_receiver_currency,v_receiver_balance,v_receiver_user_id
+          FROM wallets WHERE wallet_id=p_dich FOR UPDATE;
     ELSE
-        SELECT status,currency INTO v_receiver_status,v_receiver_currency FROM wallets WHERE wallet_id=p_dich FOR UPDATE;
-        SELECT balance,status,currency,remain_limit_week INTO v_sender_balance,v_sender_status,v_sender_currency,v_remaining
+        SELECT status,currency,balance,user_id
+          INTO v_receiver_status,v_receiver_currency,v_receiver_balance,v_receiver_user_id
+          FROM wallets WHERE wallet_id=p_dich FOR UPDATE;
+        SELECT balance,status,currency,remain_limit_week,user_id
+          INTO v_sender_balance,v_sender_status,v_sender_currency,v_remaining,v_sender_user_id
           FROM wallets WHERE wallet_id=p_nguon FOR UPDATE;
     END IF;
     IF v_sender_status IS NULL OR v_receiver_status IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Wallet does not exist'; END IF;
@@ -468,6 +478,14 @@ BEGIN
     VALUES(p_nguon,p_dich,'TRANSFER',p_soTien,v_received,v_rate,v_fee,v_sender_currency,v_receiver_currency,'PENDING');
     SET v_tx_id=LAST_INSERT_ID();
     UPDATE transactions SET status='SUCCESS' WHERE transaction_id=v_tx_id;
+
+    -- Keep both audit records in the same transaction as the wallet settlement.
+    -- Bank-account links are optional metadata and are not a prerequisite for wallet transfers.
+    INSERT INTO audit_logs(user_id,wallet_id,transaction_id,action,balance_before,balance_after)
+    VALUES(v_sender_user_id,p_nguon,v_tx_id,'TRANSFER',v_sender_balance,v_sender_balance-p_soTien);
+    INSERT INTO audit_logs(user_id,wallet_id,transaction_id,action,balance_before,balance_after)
+    VALUES(v_receiver_user_id,p_dich,v_tx_id,'TRANSFER_RECEIVED',v_receiver_balance,v_receiver_balance+v_received);
+
     COMMIT;
     SELECT v_tx_id AS transaction_id,'SUCCESS' AS status,p_soTien AS source_amount,v_received AS received_amount,
            v_rate AS exchange_rate,v_fee AS conversion_fee,v_sender_currency AS source_currency,v_receiver_currency AS target_currency;
@@ -559,5 +577,25 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Wallet not found';
   END IF;
   CALL sp_SaoKe(p_wallet_id,p_from,p_to);
+END$$
+DELIMITER ;
+
+DROP PROCEDURE IF EXISTS sp_fx_rate_admin_list;
+DROP PROCEDURE IF EXISTS sp_fx_rate_admin_set;
+DELIMITER $$
+CREATE PROCEDURE sp_fx_rate_admin_list()
+BEGIN
+  SELECT base_currency, quote_currency, rate, provider, fetched_at
+  FROM currency_exchange_rates ORDER BY base_currency, quote_currency;
+END$$
+CREATE PROCEDURE sp_fx_rate_admin_set(IN p_base VARCHAR(3), IN p_quote VARCHAR(3), IN p_rate DECIMAL(18,8))
+BEGIN
+  IF UPPER(p_base) NOT IN ('USD','EUR','VND') OR UPPER(p_quote) NOT IN ('USD','EUR','VND')
+     OR UPPER(p_base)=UPPER(p_quote) OR p_rate IS NULL OR p_rate<=0 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid currency pair or exchange rate';
+  END IF;
+  INSERT INTO currency_exchange_rates(base_currency,quote_currency,rate,provider,fetched_at)
+  VALUES(UPPER(p_base),UPPER(p_quote),p_rate,'admin',UTC_TIMESTAMP())
+  ON DUPLICATE KEY UPDATE rate=VALUES(rate),provider='admin',fetched_at=UTC_TIMESTAMP();
 END$$
 DELIMITER ;

@@ -1,9 +1,8 @@
 # src/modules/transaction/transaction_service.py
-"""Luong tai chinh: khoa vi -> INSERT PENDING -> UPDATE SUCCESS -> audit -> COMMIT.
-Service KHONG tu cong/tru balance hay han muc tuan: trigger trong DB lam.
-Loi nao cung ROLLBACK het, tru truong hop duy nhat: giao dich PENDING da luu nhung trigger
-AFTER UPDATE tu choi -> giao dich duoc danh dau FAIL (khong doi so du) roi moi bao loi (bao cao 2.2.2.B)."""
+"""Financial transactions. Database triggers settle balances; sp_ChuyenTien also commits
+its two audit records atomically with a wallet-to-wallet transfer. Bank links are optional."""
 from src.common.db import db_transaction
+from src.common.fx_rates import get_rate
 from src.common.errors import ServiceError
 from src.common.query_params import DEFAULT_ADMIN_LIMIT, DEFAULT_LIMIT, normalize_limit
 from src.common.validators import TX_STATUSES, TX_TYPES, parse_amount, parse_choice, parse_id
@@ -21,6 +20,10 @@ class TransactionService:
         self.audit = audit_service
         self.bank_repo = bank_repository
         self.conn = transaction_repository.conn
+
+    def get_exchange_rate(self, base_currency, quote_currency):
+        """Return the administrator-maintained offline rate for a currency pair."""
+        return get_rate(self.conn, base_currency, quote_currency)
 
     # ---------------------------------------------------------------- nap / rut / chuyen
     def deposit(self, user_id, wallet_id, amount):
@@ -45,18 +48,13 @@ class TransactionService:
                 raise ServiceError("WALLET_NOT_FOUND", "The sender or receiver wallet does not exist.")
             if wallets[sender]["user_id"] != user_id:
                 raise ServiceError("FORBIDDEN", "This wallet does not belong to you.")
-            if self.bank_repo is not None:
-                for wid in (sender, receiver):
-                    if not self.bank_repo.has_active_link(wid):
-                        raise ServiceError("BANK_NOT_LINKED", f"Wallet #{wid} must be linked to an active partner bank before transacting.")
             # End this read/lock transaction before the procedure starts its own transaction.
         result_rows = self.tx_repo.call("sp_ChuyenTien", (sender, receiver, amount))
         self.conn.commit()
         result = result_rows[0] if result_rows else {}
         tx_id = result.get("transaction_id")
-        with db_transaction(self.conn, "Record transfer audit"):
-            self.audit.record(user_id, AuditAction.TRANSFER, wallet_id=sender, transaction_id=tx_id)
-            self.audit.record(wallets[receiver]["user_id"], AuditAction.TRANSFER_RECEIVED, wallet_id=receiver, transaction_id=tx_id)
+        # The procedure writes both audit rows before COMMIT, atomically with the balances.
+        with db_transaction(self.conn, "Read sender wallet after transfer"):
             wallet = self.wallet_repo.get_wallet_by_id(sender)
         return {"transaction_id": tx_id, "type": TRANSFER, "status": "SUCCESS",
                 "amount": result.get("source_amount", amount), "received_amount": result.get("received_amount"),
@@ -70,11 +68,6 @@ class TransactionService:
         with db_transaction(self.conn, operation):
             wallets = self.wallet_repo.lock_wallets(sender_id, receiver_id)      # thu tu id tang dan
             own_id = self._authorize(tx_type, user_id, sender_id, receiver_id, wallets)
-            if self.bank_repo is not None:
-                for wid in (sender_id, receiver_id):
-                    if wid is not None and not self.bank_repo.has_active_link(wid):
-                        raise ServiceError("BANK_NOT_LINKED", f"Wallet #{wid} must be linked to an active partner bank before transacting.")
-
             tx_id = self.tx_repo.create_transaction(sender_id, receiver_id, tx_type, amount)   # PENDING
             failure = self._settle(tx_id)                                                      # -> SUCCESS / FAIL
             if failure is None:

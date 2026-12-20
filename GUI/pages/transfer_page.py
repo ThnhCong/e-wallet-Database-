@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QLabel
 
 class TransferPage(Page):
     def __init__(self, api, state, parent=None):
-        super().__init__("Transfer money", "Supports VND, USD and EUR. Cross-currency transfers use a latest available FX quote and a 1% conversion fee. Minimums: 50,000 VND / 5 USD / 5 EUR.", parent)
+        super().__init__("Transfer money", "Supports VND, USD and EUR. Cross-currency transfers use a refreshed FX quote and a 1% conversion fee. Minimums: 50,000 VND / 5 USD / 5 EUR. Bank linking is optional.", parent)
         self.api, self.state = api, state
         self.sender = make_combo([])
         self.receiver = make_input("Receiver wallet ID")

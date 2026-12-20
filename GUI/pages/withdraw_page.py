@@ -5,7 +5,7 @@ from GUI.widgets.toast import notify
 
 class WithdrawPage(Page):
     def __init__(self, api, state, parent=None):
-        super().__init__("Withdraw", "The amount must not exceed the wallet balance. Minimum withdrawal: 50,000 VND / 5 USD / 5 EUR (withdrawing the whole balance is always allowed). Link an active partner bank first.", parent)
+        super().__init__("Withdraw", "The amount must not exceed the wallet balance. Minimum withdrawal: 50,000 VND / 5 USD / 5 EUR (withdrawing the whole balance is always allowed). Partner-bank linking is optional.", parent)
         self.api, self.state = api, state
         self.wallet = make_combo([])
         self.amount = AmountInput()

@@ -51,3 +51,9 @@ class AdminController:
 
     def system_statistics(self, admin_id):
         return self.admin_service.system_statistics(admin_id)
+
+    def list_fx_rates(self, admin_id):
+        return self.admin_service.list_fx_rates(admin_id)
+
+    def set_fx_rate(self, admin_id, base_currency, quote_currency, rate):
+        return self.admin_service.set_fx_rate(admin_id, base_currency, quote_currency, rate)

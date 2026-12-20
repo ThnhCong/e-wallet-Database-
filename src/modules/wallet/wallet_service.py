@@ -38,6 +38,10 @@ class WalletService:
         return wallet_id
 
     # ---------------------------------------------------------------- xem vi
+    def get_currency_pair(self, sender_wallet_id, receiver_wallet_id):
+        """Read wallet currencies/owners for transfer and exchange-rate checks."""
+        return self.wallet_repo.get_currency_pair(sender_wallet_id, receiver_wallet_id)
+
     def list_wallets(self, user_id):
         with db_transaction(self.conn, "View wallets"):
             return self.wallet_repo.list_wallets_by_user(user_id)

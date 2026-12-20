@@ -24,7 +24,7 @@ READ_OPERATIONS = {
     "admin_transaction_detail", "admin_audit_logs", "user_profile", "banks",
     "bank_accounts", "statistics", "admin_user_profile", "admin_user_profiles",
     "admin_bank_accounts", "admin_partner_banks", "admin_bank_statistics",
-    "admin_system_statistics", "dashboard_summary", "bank_page_data", "exchange_quote",
+    "admin_system_statistics", "admin_fx_rates", "dashboard_summary", "bank_page_data", "exchange_quote",
 }
 
 
@@ -247,3 +247,6 @@ class Api:
     def admin_system_statistics(self, user_id): return self._request("admin_system_statistics")
     def dashboard_summary(self, user_id): return self._request("dashboard_summary")
     def bank_page_data(self, user_id): return self._request("bank_page_data")
+
+    def admin_fx_rates(self, user_id): return self._request("admin_fx_rates")
+    def admin_set_fx_rate(self, user_id, base_currency, quote_currency, rate): return self._request("admin_set_fx_rate", base_currency=base_currency, quote_currency=quote_currency, rate=rate)

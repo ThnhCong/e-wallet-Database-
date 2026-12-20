@@ -7,6 +7,9 @@ class WalletController:
     def create_wallet(self, user_id, currency):
         return self.wallet_service.create_wallet(user_id, currency)
 
+    def get_currency_pair(self, sender_wallet_id, receiver_wallet_id):
+        return self.wallet_service.get_currency_pair(sender_wallet_id, receiver_wallet_id)
+
     def list_wallets(self, user_id):
         return self.wallet_service.list_wallets(user_id)
 

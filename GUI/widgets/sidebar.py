@@ -55,6 +55,7 @@ class Sidebar(QFrame):
                 ("⇄", "All transactions", "admin_transactions"), ("▤", "Audit trail", "admin_audit"),
                 ("⌂", "Bank connections", "admin_bank_accounts"),
                 ("＋", "Partner banks", "admin_partner_banks"),
+                ("¤", "Exchange rates", "admin_fx_rates"),
                 ("◷", "Bank analytics", "admin_bank_statistics"),
             ]
             for icon, label, route in admin_items: self._add_item(menu_layout, icon, label, route)

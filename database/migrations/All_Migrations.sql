@@ -102,6 +102,13 @@ CREATE TABLE IF NOT EXISTS currency_exchange_rates (
     CONSTRAINT chk_fx_rate CHECK (rate > 0)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+-- Initial editable rates for offline development; administrators should update these before real use.
+INSERT INTO currency_exchange_rates(base_currency,quote_currency,rate,provider,fetched_at) VALUES
+('USD','VND',25000.00000000,'admin-seed',UTC_TIMESTAMP()),('VND','USD',0.00004000,'admin-seed',UTC_TIMESTAMP()),
+('EUR','VND',27000.00000000,'admin-seed',UTC_TIMESTAMP()),('VND','EUR',0.00003704,'admin-seed',UTC_TIMESTAMP()),
+('USD','EUR',0.92000000,'admin-seed',UTC_TIMESTAMP()),('EUR','USD',1.08695652,'admin-seed',UTC_TIMESTAMP())
+ON DUPLICATE KEY UPDATE base_currency=VALUES(base_currency);
+
 -- =========================================================
 -- 4b. CURRENCY RULES (per-currency weekly limit and minimum amounts)
 --     Single source of truth read by the wallet / transaction triggers and sp_ChuyenTien.

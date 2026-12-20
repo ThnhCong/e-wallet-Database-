@@ -1,0 +1,25 @@
+{
+  "database": {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "ewallet_app",
+    "password": "CHANGE_ME_DB_PASSWORD",
+    "name": "ewallet",
+    "pool": {
+      "max_connections": 10,
+      "min_cached": 2,
+      "max_cached": 5
+    }
+  },
+  "api": {
+    "host": "127.0.0.1",
+    "port": 8000
+  },
+  "security": {
+    "token_secret": "CHANGE_ME_USE_A_LONG_RANDOM_SECRET",
+    "token_ttl_seconds": 3600
+  },
+  "admin_accounts": [
+    "0777777777"
+  ]
+}

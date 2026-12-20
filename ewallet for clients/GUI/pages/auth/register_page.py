@@ -13,7 +13,7 @@ class RegisterPage(Page):
         self.phone = make_input("Phone number")
         self.password = make_input("At least 6 characters")
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.currency = make_combo(["VND", "USD"])
+        self.currency = make_combo(["VND", "USD", "EUR"])
         add_form(self, [("Name", self.name), ("Email", self.email), ("Phone", self.phone),
                         ("Password", self.password), ("Initial wallet", self.currency)])
         self.layout.addWidget(make_button("Create account", self.submit))

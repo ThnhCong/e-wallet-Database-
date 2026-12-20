@@ -12,6 +12,10 @@ class WalletRepository(BaseRepository):
         rows = self.call("sp_wallet_get_by_id", (wallet_id,))
         return rows[0] if rows else None
 
+    def get_currency_pair(self, sender_wallet_id, receiver_wallet_id):
+        """Return currency and owner information for two wallets."""
+        return self.call("sp_wallet_get_currency_pair", (sender_wallet_id, receiver_wallet_id))
+
     def list_wallets_by_user(self, user_id):
         return self.call("sp_wallet_list_by_user", (user_id,))
 

@@ -1,5 +1,5 @@
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QWidget, QVBoxLayout, QFrame, QLabel, QStackedWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QPushButton, QWidget, QVBoxLayout, QFrame, QLabel, QStackedWidget
 from GUI.app_state import AppState
 from GUI.core.api import Api
 from GUI.core.router import Router
@@ -11,12 +11,10 @@ from GUI.pages.deposit_page import DepositPage
 from GUI.pages.withdraw_page import WithdrawPage
 from GUI.pages.transfer_page import TransferPage
 from GUI.pages.history_page import HistoryPage
-from GUI.pages.profile_page import ProfilePage
-from GUI.pages.settings_page import SettingsPage
+from GUI.pages.account_page import AccountPage
 from GUI.pages.bank_page import BankPage
-from GUI.pages.personal_details_page import PersonalDetailsPage
-from GUI.pages.statistics_page import StatisticsPage
 from GUI.pages.activity_page import ActivityPage
+from GUI.theme import theme_manager
 from GUI.pages.admin.users_page import AdminUsersPage
 from GUI.pages.admin.transactions_page import AdminTransactionsPage
 from GUI.pages.admin.wallets_page import AdminWalletsPage
@@ -33,8 +31,9 @@ from GUI.widgets.toast import notify
 PAGE_TITLES = {
     "dashboard": "Overview", "wallets": "My wallets", "deposit": "Add money",
     "withdraw": "Withdraw", "transfer": "Transfer", "history": "Transactions",
-    "profile": "Account profile", "personal_details": "Personal details", "banks": "Bank connections",
-    "statistics": "My insights", "activity": "Account activity", "settings": "Security settings",
+    "account": "My account", "profile": "My account", "personal_details": "My account",
+    "banks": "Bank connections", "activity": "Account activity",
+    "settings": "My account",
     "admin_overview": "System overview", "admin_users": "Customer management",
     "admin_user_profile": "Customer profiles", "admin_wallets": "Wallet operations",
     "admin_transactions": "All transactions", "admin_audit": "Audit trail",
@@ -92,7 +91,11 @@ class MainWindow(QMainWindow):
         self.header_subtitle = QLabel("Your money, clearly organized."); self.header_subtitle.setObjectName("MutedLabel")
         title_box = QVBoxLayout(); title_box.setSpacing(2); title_box.addWidget(self.header_title); title_box.addWidget(self.header_subtitle)
         header_layout.addLayout(title_box); header_layout.addStretch()
-        self.user_badge = QLabel(); self.user_badge.setObjectName("UserBadge")
+        self.user_badge = QPushButton()
+        self.user_badge.setObjectName("UserBadge")
+        self.user_badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.user_badge.setToolTip("Open your personal account profile and appearance settings")
+        self.user_badge.clicked.connect(lambda: self.navigate("account"))
         header_layout.addWidget(self.user_badge)
         content_layout.addWidget(self.header)
         self.router = Router()
@@ -107,12 +110,9 @@ class MainWindow(QMainWindow):
             "withdraw": WithdrawPage(self.api, self.state),
             "transfer": TransferPage(self.api, self.state),
             "history": HistoryPage(self.api, self.state),
-            "profile": ProfilePage(self.api, self.state),
-            "personal_details": PersonalDetailsPage(self.api, self.state),
+            "account": AccountPage(self.api, self.state),
             "banks": BankPage(self.api, self.state),
-            "statistics": StatisticsPage(self.api, self.state),
             "activity": ActivityPage(self.api, self.state),
-            "settings": SettingsPage(self.api, self.state),
         }
         if self.state.is_admin:
             self.pages.update({
@@ -130,12 +130,20 @@ class MainWindow(QMainWindow):
             self.router.register(key, page)
         self.sidebar.navigated.connect(self.navigate)
         self.sidebar.logout_requested.connect(self.logout)
+        self.pages["account"].profile_updated.connect(lambda _user: self._update_user_badge())
         if self.state.is_admin:
             self.pages["admin_users"].profile_requested.connect(self.open_admin_user_profile)
         self.root_pages.addWidget(self.workspace)
         self.root_pages.setCurrentWidget(self.workspace)
-        self.user_badge.setText(f"●  {user.get('user_name', 'Member')}   ·   {'ADMIN' if self.state.is_admin else 'PERSONAL'}")
+        app = QApplication.instance()
+        if app is not None:
+            theme_manager.apply_background(app, theme_manager.saved_background(self.state.user_id), save=False)
+        self._update_user_badge()
         self.navigate("admin_overview" if self.state.is_admin else "dashboard")
+
+    def _update_user_badge(self):
+        user = self.state.user or {}
+        self.user_badge.setText(f"●  {user.get('user_name', 'Member')}   ·   {'ADMIN' if self.state.is_admin else 'PERSONAL'}")
 
     def open_admin_user_profile(self, user_id):
         page = self.pages.get("admin_user_profile")
@@ -144,6 +152,10 @@ class MainWindow(QMainWindow):
         self.navigate("admin_user_profile")
 
     def navigate(self, name):
+        tab_alias = {"profile": "contact", "personal_details": "details", "settings": "appearance"}
+        if name in tab_alias:
+            self.pages["account"].select_tab(tab_alias[name])
+            name = "account"
         self.router.go(name)
         self.sidebar.set_active(name)
         self.header_title.setText(PAGE_TITLES.get(name, "E-Wallet"))
@@ -157,4 +169,7 @@ class MainWindow(QMainWindow):
         if user_id is not None:
             self.api.run_async(self.api.logout, user_id, token_snapshot=self.api.token, on_error=lambda message: None)
         self.state.clear()
+        app = QApplication.instance()
+        if app is not None:
+            theme_manager.apply_theme(app, "light")
         self.root_pages.setCurrentWidget(self.login_page)
