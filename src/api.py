@@ -4,16 +4,19 @@ import hashlib
 import hmac
 import json
 import time
+from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
 from contextlib import contextmanager
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from src.config.settings import get_settings
 from src.config.database.connection import get_db_connection
 from src.container import build_controllers
 from src.common.errors import ServiceError
+from src.common.fx_rates import refresh_fx_rates, get_rate
 
-app = FastAPI(title="E-Wallet REST API", version="1.4.0")
+app = FastAPI(title="E-Wallet REST API", version="1.5.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 @contextmanager
@@ -69,7 +72,44 @@ def run(operation, authorization=None, body=None):
                 return c.wallets.lock_wallet(uid, body.get("wallet_id")) if body.get("locked") else c.wallets.unlock_wallet(uid, body.get("wallet_id"))
             if operation == "deposit": return c.transactions.deposit(uid, body.get("wallet_id"), body.get("amount"))
             if operation == "withdraw": return c.transactions.withdraw(uid, body.get("wallet_id"), body.get("amount"))
-            if operation == "transfer": return c.transactions.transfer(uid, body.get("sender_id"), body.get("receiver_id"), body.get("amount"))
+            if operation == "transfer":
+                # Refresh rates server-side immediately before a cross-currency transfer.
+                sender_id, receiver_id = int(body.get("sender_id")), int(body.get("receiver_id"))
+                pair_rows = c.wallets.wallet_repo.call("sp_wallet_get_currency_pair", (sender_id, receiver_id))
+                currencies = {r["wallet_id"]: r["currency"] for r in pair_rows}
+                if sender_id in currencies and receiver_id in currencies and currencies[sender_id] != currencies[receiver_id]:
+                    try:
+                        refresh_fx_rates(c.transactions.conn)
+                    except Exception as exc:
+                        raise HTTPException(503, "Live exchange-rate service is unavailable; no transfer was made.") from exc
+                return c.transactions.transfer(uid, sender_id, receiver_id, body.get("amount"))
+            if operation == "exchange_quote":
+                sender_id, receiver_id = int(body.get("sender_id")), int(body.get("receiver_id"))
+                amount = Decimal(str(body.get("amount")))
+                if not amount.is_finite() or amount <= 0:
+                    raise HTTPException(400, "Amount must be greater than zero.")
+                pair_rows = c.wallets.wallet_repo.call("sp_wallet_get_currency_pair", (sender_id, receiver_id))
+                rows = {r["wallet_id"]: r for r in pair_rows}
+                if sender_id not in rows or receiver_id not in rows:
+                    raise ServiceError("WALLET_NOT_FOUND", "The sender or receiver wallet does not exist.")
+                if rows[sender_id]["user_id"] != uid:
+                    raise ServiceError("FORBIDDEN", "This sender wallet does not belong to you.")
+                base, quote = rows[sender_id]["currency"], rows[receiver_id]["currency"]
+                if base == quote:
+                    rate = 1.0; fee = 0.0; received = round(amount, 2); provider = "same-currency"
+                else:
+                    try:
+                        refresh_fx_rates(c.transactions.conn)
+                    except Exception as exc:
+                        raise HTTPException(503, "Live exchange-rate service is unavailable; no quote was created.") from exc
+                    fx = get_rate(c.transactions.conn, base, quote)
+                    rate, provider, fetched_at = float(fx[0]), fx[1], fx[2]
+                    gross = (amount * Decimal(str(rate))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    fee = (gross * Decimal("0.01")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    received = gross - fee
+                return {"source_currency": base, "target_currency": quote, "source_amount": float(amount),
+                        "exchange_rate": float(rate), "conversion_fee": float(fee), "received_amount": float(received),
+                        "fee_percent": 1, "provider": provider}
             if operation == "history": return c.transactions.history(uid, body.get("tx_type"), body.get("status"), body.get("limit", 100))
             if operation == "transaction_detail": return c.transactions.transaction_detail(uid, body.get("transaction_id"))
             if operation == "activity": return c.audit.get_activity(uid, body.get("action"), body.get("limit", 100))
@@ -126,9 +166,69 @@ def health():
             "statistics", "admin_bank_accounts", "admin_partner_banks",
             "admin_create_partner_bank", "admin_set_partner_bank_valid", "unlink_bank", "admin_bank_statistics",
             "admin_system_statistics", "admin_transaction_detail", "admin_user_profiles",
-            "dashboard_summary", "bank_page_data",
+            "dashboard_summary", "bank_page_data", "multi_currency_fx", "live_exchange_quote",
         ],
     }
+
+
+@app.get("/api/wallets/{wallet_id}/balance")
+def get_wallet_balance(wallet_id: int, authorization: str | None = Header(default=None)):
+    """REST endpoint: read the authenticated user's wallet balance."""
+    uid = token_user(authorization)
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.callproc("sp_wallet_get_balance_owned", (wallet_id, uid))
+            row = cursor.fetchone()
+            while cursor.nextset():
+                pass
+        if row is None:
+            raise HTTPException(404, "Wallet not found.")
+        return row
+    finally:
+        conn.close()
+
+
+@app.get("/api/wallets/{wallet_id}/statement")
+def get_wallet_statement(
+    wallet_id: int,
+    date_from: str | None = Query(default=None, alias="from"),
+    date_to: str | None = Query(default=None, alias="to"),
+    authorization: str | None = Header(default=None),
+):
+    """REST endpoint: wallet statement with running balance over a date range."""
+    uid = token_user(authorization)
+    try:
+        parsed_from = date.fromisoformat(date_from) if date_from else None
+        parsed_to = date.fromisoformat(date_to) if date_to else None
+        if parsed_from and parsed_to and parsed_from > parsed_to:
+            raise ValueError("The from date must not be after the to date.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.callproc("sp_wallet_statement_owned", (wallet_id, uid, parsed_from, parsed_to))
+            rows = cursor.fetchall()
+            while cursor.nextset():
+                rows = cursor.fetchall() if cursor.description else rows
+        return {"wallet_id": wallet_id, "date_from": date_from, "date_to": date_to, "transactions": rows}
+    finally:
+        conn.close()
+
+@app.get("/api/fx/quote")
+def get_fx_quote(
+    sender_wallet_id: int,
+    receiver_wallet_id: int,
+    amount: float,
+    authorization: str | None = Header(default=None),
+):
+    return run("exchange_quote", authorization, {
+        "sender_id": sender_wallet_id,
+        "receiver_id": receiver_wallet_id,
+        "amount": amount,
+    })
+
 
 @app.post("/api/{operation}")
 def api_operation(operation: str, body: dict = None, authorization: str | None = Header(default=None)):

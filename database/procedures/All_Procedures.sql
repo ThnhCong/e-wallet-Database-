@@ -107,7 +107,7 @@ BEGIN
 END$$
 CREATE PROCEDURE sp_transaction_get(IN p_transaction_id BIGINT UNSIGNED)
 BEGIN
-  SELECT t.transaction_id,t.type,t.amount,t.status,t.sender_id,t.receiver_id,t.created_at,
+  SELECT t.transaction_id,t.type,t.amount,t.received_amount,t.exchange_rate,t.conversion_fee,t.source_currency,t.target_currency,t.status,t.sender_id,t.receiver_id,t.created_at,
          s.user_id AS sender_user_id,r.user_id AS receiver_user_id
   FROM transactions t
   LEFT JOIN wallets s ON s.wallet_id=t.sender_id
@@ -116,7 +116,7 @@ BEGIN
 END$$
 CREATE PROCEDURE sp_transaction_list_user(IN p_user_id BIGINT UNSIGNED, IN p_type VARCHAR(10), IN p_status VARCHAR(10), IN p_limit INT)
 BEGIN
-  SELECT t.transaction_id,t.type,t.amount,t.status,t.sender_id,t.receiver_id,t.created_at
+  SELECT t.transaction_id,t.type,t.amount,t.received_amount,t.exchange_rate,t.conversion_fee,t.source_currency,t.target_currency,t.status,t.sender_id,t.receiver_id,t.created_at
   FROM transactions t
   LEFT JOIN wallets s ON s.wallet_id=t.sender_id
   LEFT JOIN wallets r ON r.wallet_id=t.receiver_id
@@ -127,7 +127,7 @@ BEGIN
 END$$
 CREATE PROCEDURE sp_transaction_list_all(IN p_type VARCHAR(10), IN p_status VARCHAR(10), IN p_limit INT)
 BEGIN
-  SELECT t.transaction_id,t.type,t.amount,t.status,t.sender_id,t.receiver_id,t.created_at
+  SELECT t.transaction_id,t.type,t.amount,t.received_amount,t.exchange_rate,t.conversion_fee,t.source_currency,t.target_currency,t.status,t.sender_id,t.receiver_id,t.created_at
   FROM transactions t
   WHERE (p_type IS NULL OR t.type=p_type)
     AND (p_status IS NULL OR t.status=p_status)
@@ -354,7 +354,7 @@ BEGIN
          COALESCE(SUM(CASE WHEN t.status='SUCCESS' AND t.type='DEPOSIT'  THEN t.amount END),0)    AS total_deposit,
          COALESCE(SUM(CASE WHEN t.status='SUCCESS' AND t.type='WITHDRAW' THEN t.amount END),0)    AS total_withdraw,
          COALESCE(SUM(CASE WHEN t.status='SUCCESS' AND t.type='TRANSFER' AND t.sender_id=w.wallet_id   THEN t.amount END),0) AS total_transfer_out,
-         COALESCE(SUM(CASE WHEN t.status='SUCCESS' AND t.type='TRANSFER' AND t.receiver_id=w.wallet_id THEN t.amount END),0) AS total_transfer_in,
+         COALESCE(SUM(CASE WHEN t.status='SUCCESS' AND t.type='TRANSFER' AND t.receiver_id=w.wallet_id THEN COALESCE(t.received_amount,t.amount) END),0) AS total_transfer_in,
          COALESCE(SUM(t.status='SUCCESS'),0)                                                      AS success_count,
          COALESCE(SUM(t.status='FAIL'),0)                                                         AS fail_count
   FROM wallets w
@@ -399,5 +399,165 @@ BEGIN
             AND receiver_id IN (SELECT wallet_id FROM wallets WHERE currency='VND'))  AS deposit_volume_vnd,
          (SELECT COALESCE(SUM(amount),0) FROM transactions WHERE status='SUCCESS' AND type='DEPOSIT'
             AND receiver_id IN (SELECT wallet_id FROM wallets WHERE currency='USD'))  AS deposit_volume_usd;
+END$$
+DELIMITER ;
+
+
+-- ==================== assignment_procedures.sql (currency-aware) ====================
+-- Currency-aware transfer procedure. Rates are refreshed by the REST API immediately before call.
+USE ewallet;
+DROP PROCEDURE IF EXISTS sp_ChuyenTien;
+DROP PROCEDURE IF EXISTS sp_SaoKe;
+DELIMITER $$
+CREATE PROCEDURE sp_ChuyenTien(
+    IN p_nguon BIGINT UNSIGNED,
+    IN p_dich BIGINT UNSIGNED,
+    IN p_soTien DECIMAL(15,2)
+)
+BEGIN
+    DECLARE v_sender_balance DECIMAL(15,2);
+    DECLARE v_sender_status VARCHAR(10);
+    DECLARE v_receiver_status VARCHAR(10);
+    DECLARE v_sender_currency VARCHAR(3);
+    DECLARE v_receiver_currency VARCHAR(3);
+    DECLARE v_remaining DECIMAL(15,2);
+    DECLARE v_rate DECIMAL(18,8) DEFAULT 1.00000000;
+    DECLARE v_gross DECIMAL(15,2);
+    DECLARE v_fee DECIMAL(15,2) DEFAULT 0.00;
+    DECLARE v_received DECIMAL(15,2);
+    DECLARE v_tx_id BIGINT UNSIGNED;
+    DECLARE v_minimum DECIMAL(15,2);
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+
+    IF p_nguon IS NULL OR p_dich IS NULL OR p_nguon=p_dich THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='TRANSFER requires two different wallets';
+    END IF;
+    IF p_soTien IS NULL OR p_soTien<=0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Amount must be greater than zero';
+    END IF;
+    START TRANSACTION;
+    IF p_nguon < p_dich THEN
+        SELECT balance,status,currency,remain_limit_week INTO v_sender_balance,v_sender_status,v_sender_currency,v_remaining
+          FROM wallets WHERE wallet_id=p_nguon FOR UPDATE;
+        SELECT status,currency INTO v_receiver_status,v_receiver_currency FROM wallets WHERE wallet_id=p_dich FOR UPDATE;
+    ELSE
+        SELECT status,currency INTO v_receiver_status,v_receiver_currency FROM wallets WHERE wallet_id=p_dich FOR UPDATE;
+        SELECT balance,status,currency,remain_limit_week INTO v_sender_balance,v_sender_status,v_sender_currency,v_remaining
+          FROM wallets WHERE wallet_id=p_nguon FOR UPDATE;
+    END IF;
+    IF v_sender_status IS NULL OR v_receiver_status IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Wallet does not exist'; END IF;
+    IF v_sender_status<>'ACTIVE' OR v_receiver_status<>'ACTIVE' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Wallet is locked'; END IF;
+    IF v_sender_balance<p_soTien THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Insufficient balance'; END IF;
+    SET v_minimum=COALESCE((SELECT min_transfer FROM currency_rules WHERE currency=v_sender_currency),0.00);
+    IF p_soTien<v_minimum THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Transfer amount is below the minimum for the source currency'; END IF;
+    IF p_soTien>v_remaining THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Weekly transfer limit exceeded'; END IF;
+    IF v_sender_currency=v_receiver_currency THEN
+        SET v_rate=1.00000000; SET v_gross=p_soTien; SET v_fee=0.00; SET v_received=p_soTien;
+    ELSE
+        SET v_rate=NULL;
+        SELECT rate INTO v_rate FROM currency_exchange_rates
+         WHERE base_currency=v_sender_currency AND quote_currency=v_receiver_currency
+         ORDER BY fetched_at DESC LIMIT 1 FOR SHARE;
+        IF v_rate IS NULL OR v_rate<=0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='A current exchange rate is unavailable'; END IF;
+        SET v_gross=ROUND(p_soTien*v_rate,2);
+        SET v_fee=ROUND(v_gross*0.01,2);
+        SET v_received=v_gross-v_fee;
+        IF v_received<=0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Converted amount is too small after fee'; END IF;
+    END IF;
+    INSERT INTO transactions(sender_id,receiver_id,type,amount,received_amount,exchange_rate,conversion_fee,source_currency,target_currency,status)
+    VALUES(p_nguon,p_dich,'TRANSFER',p_soTien,v_received,v_rate,v_fee,v_sender_currency,v_receiver_currency,'PENDING');
+    SET v_tx_id=LAST_INSERT_ID();
+    UPDATE transactions SET status='SUCCESS' WHERE transaction_id=v_tx_id;
+    COMMIT;
+    SELECT v_tx_id AS transaction_id,'SUCCESS' AS status,p_soTien AS source_amount,v_received AS received_amount,
+           v_rate AS exchange_rate,v_fee AS conversion_fee,v_sender_currency AS source_currency,v_receiver_currency AS target_currency;
+END$$
+
+CREATE PROCEDURE sp_SaoKe(
+    IN p_taiKhoan_id BIGINT UNSIGNED,
+    IN p_tuNgay DATE,
+    IN p_denNgay DATE
+)
+BEGIN
+    IF p_taiKhoan_id IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Wallet ID is required';
+    END IF;
+    IF p_tuNgay IS NOT NULL AND p_denNgay IS NOT NULL AND p_tuNgay > p_denNgay THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Start date must not be after end date';
+    END IF;
+
+    WITH wallet_movements AS (
+        SELECT t.transaction_id, t.created_at, t.type, t.amount, t.received_amount,
+               t.exchange_rate, t.conversion_fee, t.source_currency, t.target_currency, t.status,
+               CASE
+                 WHEN t.type='DEPOSIT' AND t.receiver_id=p_taiKhoan_id THEN t.amount
+                 WHEN t.type='WITHDRAW' AND t.sender_id=p_taiKhoan_id THEN -t.amount
+                 WHEN t.type='TRANSFER' AND t.receiver_id=p_taiKhoan_id THEN COALESCE(t.received_amount,t.amount)
+                 WHEN t.type='TRANSFER' AND t.sender_id=p_taiKhoan_id THEN -t.amount
+                 ELSE 0
+               END AS change_amount
+          FROM transactions t
+         WHERE (t.sender_id=p_taiKhoan_id OR t.receiver_id=p_taiKhoan_id)
+           AND t.status='SUCCESS'
+    ),
+    running_statement AS (
+        SELECT transaction_id, created_at, type, amount, received_amount, exchange_rate,
+               conversion_fee, source_currency, target_currency, status, change_amount,
+               SUM(change_amount) OVER (ORDER BY created_at, transaction_id
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_balance
+          FROM wallet_movements
+    )
+    SELECT transaction_id, created_at, type, amount, received_amount, exchange_rate,
+           conversion_fee, source_currency, target_currency, change_amount, running_balance
+      FROM running_statement
+     WHERE (p_tuNgay IS NULL OR created_at >= p_tuNgay)
+       AND (p_denNgay IS NULL OR created_at < DATE_ADD(p_denNgay, INTERVAL 1 DAY))
+     ORDER BY created_at, transaction_id;
+END$$
+DELIMITER ;
+
+
+-- Currency FX and owned REST read procedures
+USE ewallet;
+
+-- Multi-currency FX and REST read procedures. The API account remains EXECUTE-only.
+DROP PROCEDURE IF EXISTS sp_fx_rate_upsert;
+DROP PROCEDURE IF EXISTS sp_fx_rate_get;
+DROP PROCEDURE IF EXISTS sp_fx_rates_last_fetch;
+DROP PROCEDURE IF EXISTS sp_wallet_get_currency_pair;
+DROP PROCEDURE IF EXISTS sp_wallet_get_balance_owned;
+DROP PROCEDURE IF EXISTS sp_wallet_statement_owned;
+DELIMITER $$
+CREATE PROCEDURE sp_fx_rate_upsert(IN p_base VARCHAR(3), IN p_quote VARCHAR(3), IN p_rate DECIMAL(18,8), IN p_provider VARCHAR(80), IN p_fetched_at DATETIME)
+BEGIN
+  INSERT INTO currency_exchange_rates(base_currency,quote_currency,rate,provider,fetched_at)
+  VALUES(UPPER(p_base),UPPER(p_quote),p_rate,p_provider,p_fetched_at)
+  ON DUPLICATE KEY UPDATE rate=VALUES(rate),provider=VALUES(provider),fetched_at=VALUES(fetched_at);
+END$$
+CREATE PROCEDURE sp_fx_rate_get(IN p_base VARCHAR(3), IN p_quote VARCHAR(3))
+BEGIN
+  SELECT rate,provider,fetched_at FROM currency_exchange_rates
+   WHERE base_currency=UPPER(p_base) AND quote_currency=UPPER(p_quote) LIMIT 1;
+END$$
+CREATE PROCEDURE sp_fx_rates_last_fetch()
+BEGIN
+  SELECT MAX(fetched_at) AS last_fetched_at FROM currency_exchange_rates;
+END$$
+CREATE PROCEDURE sp_wallet_get_currency_pair(IN p_wallet_1 BIGINT UNSIGNED, IN p_wallet_2 BIGINT UNSIGNED)
+BEGIN
+  SELECT wallet_id,user_id,currency,status FROM wallets
+   WHERE wallet_id IN (p_wallet_1,p_wallet_2) ORDER BY wallet_id;
+END$$
+CREATE PROCEDURE sp_wallet_get_balance_owned(IN p_wallet_id BIGINT UNSIGNED, IN p_user_id BIGINT UNSIGNED)
+BEGIN
+  SELECT wallet_id,balance,currency,status FROM wallets
+   WHERE wallet_id=p_wallet_id AND user_id=p_user_id LIMIT 1;
+END$$
+CREATE PROCEDURE sp_wallet_statement_owned(IN p_wallet_id BIGINT UNSIGNED, IN p_user_id BIGINT UNSIGNED, IN p_from DATE, IN p_to DATE)
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM wallets WHERE wallet_id=p_wallet_id AND user_id=p_user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Wallet not found';
+  END IF;
+  CALL sp_SaoKe(p_wallet_id,p_from,p_to);
 END$$
 DELIMITER ;

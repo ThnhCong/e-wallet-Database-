@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS wallets (
     CONSTRAINT fk_wallets_user_id FOREIGN KEY (user_id)
         REFERENCES users(user_id) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT chk_wallets_balance CHECK (balance >= 0),
-    CONSTRAINT chk_wallets_currency CHECK (currency IN ('VND', 'USD')),
+    CONSTRAINT chk_wallets_currency CHECK (currency IN ('VND', 'USD', 'EUR')),
     CONSTRAINT chk_wallets_limit_week CHECK (limit_week >= 0),
     CONSTRAINT chk_wallets_remain_limit_week
 	CHECK (
@@ -59,6 +59,11 @@ CREATE TABLE IF NOT EXISTS transactions (
     receiver_id BIGINT UNSIGNED NULL,
     type ENUM('DEPOSIT', 'TRANSFER', 'WITHDRAW') NOT NULL,
     amount DECIMAL(15, 2) NOT NULL,
+    received_amount DECIMAL(15,2) NULL,
+    exchange_rate DECIMAL(18,8) NOT NULL DEFAULT 1.00000000,
+    conversion_fee DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    source_currency VARCHAR(3) NULL,
+    target_currency VARCHAR(3) NULL,
     status ENUM('PENDING', 'SUCCESS', 'FAIL') NOT NULL DEFAULT 'PENDING',
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  
@@ -68,6 +73,13 @@ CREATE TABLE IF NOT EXISTS transactions (
     CONSTRAINT fk_transactions_receiver_id FOREIGN KEY (receiver_id)
         REFERENCES wallets(wallet_id) ON DELETE RESTRICT ON UPDATE RESTRICT,
     CONSTRAINT chk_transactions_amount CHECK (amount > 0),
+    CONSTRAINT chk_transactions_received_amount CHECK (received_amount IS NULL OR received_amount >= 0),
+    CONSTRAINT chk_transactions_exchange_rate CHECK (exchange_rate > 0),
+    CONSTRAINT chk_transactions_conversion_fee CHECK (conversion_fee >= 0),
+    CONSTRAINT chk_transactions_currency_codes CHECK (
+        (source_currency IS NULL OR source_currency IN ('VND','USD','EUR')) AND
+        (target_currency IS NULL OR target_currency IN ('VND','USD','EUR'))
+    ),
     CONSTRAINT chk_transactions_shape CHECK (
         (type = 'DEPOSIT' AND sender_id IS NULL AND receiver_id IS NOT NULL) OR
         (type = 'WITHDRAW' AND sender_id IS NOT NULL AND receiver_id IS NULL) OR
@@ -76,7 +88,46 @@ CREATE TABLE IF NOT EXISTS transactions (
 ) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
  
 -- =========================================================
--- 4. AUDIT LOGS
+-- 4. CURRENCY EXCHANGE RATES (rates are refreshed by the REST API)
+-- =========================================================
+CREATE TABLE IF NOT EXISTS currency_exchange_rates (
+    base_currency VARCHAR(3) NOT NULL,
+    quote_currency VARCHAR(3) NOT NULL,
+    rate DECIMAL(18,8) NOT NULL,
+    provider VARCHAR(80) NOT NULL,
+    fetched_at DATETIME NOT NULL,
+    PRIMARY KEY (base_currency, quote_currency),
+    CONSTRAINT chk_fx_currency CHECK (base_currency IN ('VND','USD','EUR') AND quote_currency IN ('VND','USD','EUR')),
+    CONSTRAINT chk_fx_pair CHECK (base_currency <> quote_currency),
+    CONSTRAINT chk_fx_rate CHECK (rate > 0)
+) ENGINE=InnoDB DEFAULT CHARACTER SET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- =========================================================
+-- 4b. CURRENCY RULES (per-currency weekly limit and minimum amounts)
+--     Single source of truth read by the wallet / transaction triggers and sp_ChuyenTien.
+--     weekly_transfer_limit applies to TRANSFER only and is copied into wallets.limit_week
+--     when a wallet is created (a wallet's own limit never changes afterwards).
+-- =========================================================
+CREATE TABLE IF NOT EXISTS currency_rules (
+    currency VARCHAR(3) NOT NULL,
+    weekly_transfer_limit DECIMAL(15,2) NOT NULL,
+    min_deposit DECIMAL(15,2) NOT NULL,
+    min_withdraw DECIMAL(15,2) NOT NULL,
+    min_transfer DECIMAL(15,2) NOT NULL,
+    PRIMARY KEY (currency),
+    CONSTRAINT chk_currency_rules_code CHECK (currency IN ('VND','USD','EUR')),
+    CONSTRAINT chk_currency_rules_amounts CHECK (
+        weekly_transfer_limit > 0 AND min_deposit > 0 AND min_withdraw > 0 AND min_transfer > 0
+        AND min_transfer <= weekly_transfer_limit)
+) ENGINE=InnoDB DEFAULT CHARACTER SET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+INSERT IGNORE INTO currency_rules(currency, weekly_transfer_limit, min_deposit, min_withdraw, min_transfer) VALUES
+    ('VND', 10000000.00, 50000.00, 50000.00, 50000.00),
+    ('USD',      500.00,     5.00,     5.00,     5.00),
+    ('EUR',      500.00,     5.00,     5.00,     5.00);
+
+-- =========================================================
+-- 5. AUDIT LOGS
 -- =========================================================
 CREATE TABLE IF NOT EXISTS audit_logs (
     audit_log_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -84,6 +135,8 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     wallet_id BIGINT UNSIGNED NULL,
     transaction_id BIGINT UNSIGNED NULL,
     action VARCHAR(100) NOT NULL,
+    balance_before DECIMAL(15, 2) NULL,
+    balance_after DECIMAL(15, 2) NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  
     PRIMARY KEY (audit_log_id),
@@ -98,7 +151,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
         'REGISTER', 'LOGIN', 'LOGOUT', 'CHANGE_PASSWORD', 'UPDATE_PROFILE',
         'CREATE_WALLET', 'LOCK_WALLET', 'UNLOCK_WALLET',
         'DEPOSIT', 'WITHDRAW', 'TRANSFER', 'TRANSFER_RECEIVED',
-        'LINK_BANK', 'UNLINK_BANK'))
+        'LINK_BANK', 'UNLINK_BANK', 'BALANCE_CHANGE'))
 ) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
  
 

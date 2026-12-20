@@ -305,7 +305,7 @@ def test_insert_validation(conn, ctx):
     expect_reject(conn, "INSERT: TRANSFER thieu sender bi tu choi",
                   lambda: insert_tx(conn, "TRANSFER", None, B, 10), "TRANSFER requires both")
     expect_reject(conn, "INSERT: TRANSFER cung vi bi tu choi",
-                  lambda: insert_tx(conn, "TRANSFER", A, A, 10), "cannot be the same wallet")
+                  lambda: insert_tx(conn, "TRANSFER", A, A, 10), "TRANSFER requires two different wallets")
 
     # --- vi khong ton tai: phai nhan DUNG thong bao cua trigger, khong phai loi he thong (1329 / 1452)
     expect_reject(conn, "INSERT: TRANSFER den vi KHONG TON TAI -> 'Receiver wallet does not exist'",
@@ -331,8 +331,8 @@ def test_insert_validation(conn, ctx):
                   lambda: insert_tx(conn, "WITHDRAW", A, None, bal + 1), "Insufficient balance")
     expect_reject(conn, "INSERT: TRANSFER vuot so du bi tu choi",
                   lambda: insert_tx(conn, "TRANSFER", A, B, bal + 1), "Insufficient balance")
-    expect_reject(conn, "INSERT: TRANSFER khac currency (VND -> USD) bi tu choi",
-                  lambda: insert_tx(conn, "TRANSFER", A, USD, 10), "same currency")
+    expect_reject(conn, "INSERT: TRANSFER khac currency thieu FX metadata bi tu choi",
+                  lambda: insert_tx(conn, "TRANSFER", A, USD, 50000), "different currencies")
     expect_reject(conn, "INSERT: TRANSFER vuot han muc tuan bi tu choi (limit 1000, chuyen 1500)",
                   lambda: insert_tx(conn, "TRANSFER", LIM, B, 1500), "Weekly transfer limit exceeded")
 
@@ -565,7 +565,7 @@ def test_profiles_and_banks(conn, ctx):
     cur = exec_(conn, "CALL sp_user_statistics(%s,NULL,NULL)", (u,))
     rows = cur.fetchall()
     conn.commit()
-    check("sp_user_statistics: tra ve thong ke theo tung loai tien", len(rows) >= 1 and {r[0] for r in rows} <= {"VND", "USD"}, str(rows))
+    check("sp_user_statistics: tra ve thong ke theo tung loai tien", len(rows) >= 1 and {r[0] for r in rows} <= {"VND", "USD", "EUR"}, str(rows))
     cur = exec_(conn, "CALL sp_bank_statistics()")
     rows = cur.fetchall()
     conn.commit()

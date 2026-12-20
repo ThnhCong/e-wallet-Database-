@@ -34,7 +34,7 @@ PAGE_TITLES = {
     "dashboard": "Overview", "wallets": "My wallets", "deposit": "Add money",
     "withdraw": "Withdraw", "transfer": "Transfer", "history": "Transactions",
     "profile": "Account profile", "personal_details": "Personal details", "banks": "Bank connections",
-    "statistics": "My insights", "activity": "Account activity", "settings": "Security settings",
+    "statistics": "My insights", "activity": "Account activity", "settings": "Settings",
     "admin_overview": "System overview", "admin_users": "Customer management",
     "admin_user_profile": "Customer profiles", "admin_wallets": "Wallet operations",
     "admin_transactions": "All transactions", "admin_audit": "Audit trail",

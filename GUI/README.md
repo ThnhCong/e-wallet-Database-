@@ -7,14 +7,14 @@ The PySide6 desktop client communicates only with the FastAPI REST API through `
 - Overview dashboard and recent transactions
 - Wallet creation, balances, weekly limits, lock/unlock
 - Simulated deposits and withdrawals
-- Wallet-to-wallet transfers
+- Wallet-to-wallet transfers, including VND/USD/EUR conversion with a latest available FX quote and 1% conversion fee
 - Transaction history and transaction detail lookup
 - Basic account profile (name, email, phone)
 - Additional personal details (age, sex, address, occupation, country)
 - Partner-bank directory and simulated wallet-bank linking
 - Per-currency activity statistics with optional date range
 - Account activity/audit timeline
-- Password change
+- Settings: change the app background colour (saved on this computer) and the account password
 
 ## Administrator workspace
 

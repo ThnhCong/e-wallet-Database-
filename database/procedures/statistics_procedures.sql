@@ -12,7 +12,7 @@ BEGIN
          COALESCE(SUM(CASE WHEN t.status='SUCCESS' AND t.type='DEPOSIT'  THEN t.amount END),0)    AS total_deposit,
          COALESCE(SUM(CASE WHEN t.status='SUCCESS' AND t.type='WITHDRAW' THEN t.amount END),0)    AS total_withdraw,
          COALESCE(SUM(CASE WHEN t.status='SUCCESS' AND t.type='TRANSFER' AND t.sender_id=w.wallet_id   THEN t.amount END),0) AS total_transfer_out,
-         COALESCE(SUM(CASE WHEN t.status='SUCCESS' AND t.type='TRANSFER' AND t.receiver_id=w.wallet_id THEN t.amount END),0) AS total_transfer_in,
+         COALESCE(SUM(CASE WHEN t.status='SUCCESS' AND t.type='TRANSFER' AND t.receiver_id=w.wallet_id THEN COALESCE(t.received_amount,t.amount) END),0) AS total_transfer_in,
          COALESCE(SUM(t.status='SUCCESS'),0)                                                      AS success_count,
          COALESCE(SUM(t.status='FAIL'),0)                                                         AS fail_count
   FROM wallets w

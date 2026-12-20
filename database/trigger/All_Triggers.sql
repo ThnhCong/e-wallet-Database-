@@ -18,14 +18,23 @@ DO UPDATE user_profiles
    SET age = TIMESTAMPDIFF(YEAR, date_of_birth, CURDATE())
  WHERE age <> TIMESTAMPDIFF(YEAR, date_of_birth, CURDATE());
 
+DELIMITER $$
 CREATE EVENT ev_reset_weekly_limit
 ON SCHEDULE EVERY 1 WEEK
 STARTS TIMESTAMP(CURRENT_DATE + INTERVAL (7 - WEEKDAY(CURRENT_DATE)) DAY)
 ON COMPLETION PRESERVE
 ENABLE
-DO UPDATE wallets
-   SET remain_limit_week = limit_week
- WHERE remain_limit_week <> limit_week;
+DO
+BEGIN
+    -- trg_wallets_before_update blocks any change of remain_limit_week unless this flag is on.
+    -- Without it the weekly reset would be rejected and limits would never renew.
+    SET @allow_balance_update = 1;
+    UPDATE wallets
+       SET remain_limit_week = limit_week
+     WHERE remain_limit_week <> limit_week;
+    SET @allow_balance_update = 0;
+END$$
+DELIMITER ;
 
 -- ------------------------------------------------------------
 -- Wallet defaults and balance protection
@@ -38,15 +47,17 @@ CREATE TRIGGER trg_wallets_before_insert
 BEFORE INSERT ON wallets
 FOR EACH ROW
 BEGIN
+    DECLARE v_limit DECIMAL(15,2) DEFAULT NULL;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND BEGIN END;
+
     SET NEW.currency = UPPER(TRIM(NEW.currency));
-    IF NEW.currency = 'VND' THEN
-        SET NEW.limit_week = 10000000.00;
-    ELSEIF NEW.currency = 'USD' THEN
-        SET NEW.limit_week = 500.00;
-    ELSE
+    -- weekly limit is decided by the currency (table currency_rules), whatever the caller supplied
+    SELECT weekly_transfer_limit INTO v_limit FROM currency_rules WHERE currency = NEW.currency;
+    IF v_limit IS NULL THEN
         SIGNAL SQLSTATE '45000'
-            SET MESSAGE_TEXT = 'Unsupported currency: only VND and USD are supported';
+            SET MESSAGE_TEXT = 'Unsupported currency: only VND, USD and EUR are supported';
     END IF;
+    SET NEW.limit_week = v_limit;
     SET NEW.balance = 0.00;
     SET NEW.remain_limit_week = NEW.limit_week;
     SET NEW.status = 'ACTIVE';
@@ -242,6 +253,9 @@ BEGIN
     DECLARE v_sender_currency VARCHAR(3) DEFAULT NULL;
     DECLARE v_receiver_currency VARCHAR(3) DEFAULT NULL;
     DECLARE v_remaining DECIMAL(15,2) DEFAULT NULL;
+    DECLARE v_minimum DECIMAL(15,2) DEFAULT 0.00;
+    DECLARE v_stored_rate DECIMAL(18,8) DEFAULT NULL;
+    DECLARE v_rate_time DATETIME DEFAULT NULL;
     DECLARE CONTINUE HANDLER FOR NOT FOUND BEGIN END;
 
     IF NEW.amount IS NULL OR NEW.amount <= 0 THEN
@@ -300,9 +314,59 @@ BEGIN
         END IF;
     END IF;
 
+    -- DEPOSIT / WITHDRAW touch one wallet in its own currency: they can never carry FX data.
+    -- (Otherwise received_amount would let a row credit a different sum than 'amount'.)
+    IF NEW.type IN ('DEPOSIT', 'WITHDRAW')
+       AND (NEW.exchange_rate <> 1 OR NEW.conversion_fee <> 0
+            OR COALESCE(NEW.received_amount, NEW.amount) <> NEW.amount) THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Deposit and withdrawal cannot carry FX conversion data or fees';
+    END IF;
+
+    -- Minimum deposit / withdrawal per wallet currency (table currency_rules).
+    -- Withdrawing the whole remaining balance is always allowed so small amounts are never stuck.
+    IF NEW.type = 'DEPOSIT' THEN
+        SET v_minimum = COALESCE((SELECT min_deposit FROM currency_rules WHERE currency = v_receiver_currency), 0.00);
+        IF NEW.amount < v_minimum THEN
+            SIGNAL SQLSTATE '45000'
+                SET MESSAGE_TEXT = 'Deposit amount is below the minimum for the wallet currency';
+        END IF;
+    ELSEIF NEW.type = 'WITHDRAW' THEN
+        SET v_minimum = COALESCE((SELECT min_withdraw FROM currency_rules WHERE currency = v_sender_currency), 0.00);
+        IF NEW.amount < v_minimum AND NEW.amount <> v_sender_balance THEN
+            SIGNAL SQLSTATE '45000'
+                SET MESSAGE_TEXT = 'Withdrawal amount is below the minimum for the wallet currency';
+        END IF;
+    END IF;
+
     IF NEW.type = 'TRANSFER' THEN
+        SET v_minimum = COALESCE((SELECT min_transfer FROM currency_rules WHERE currency = v_sender_currency), 0.00);
+        IF NEW.amount < v_minimum THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Transfer amount is below the minimum for the source currency';
+        END IF;
         IF v_sender_currency <> v_receiver_currency THEN
-            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Sender and receiver must use the same currency';
+            -- Different currencies with NO conversion data: refuse and tell the caller to convert to one currency first.
+            IF NEW.exchange_rate = 1 AND NEW.conversion_fee = 0
+               AND COALESCE(NEW.received_amount, NEW.amount) = NEW.amount THEN
+                SIGNAL SQLSTATE '45000'
+                    SET MESSAGE_TEXT = 'Wallets have different currencies: convert the money to the same currency (use the exchange quote) before transferring';
+            END IF;
+            -- Different currencies: the rate must be the stored provider rate (not older than 24h; fetched_at is UTC)
+            -- and the amounts must follow it exactly: received = round(amount*rate,2) - 1% fee on the converted amount.
+            SELECT rate, fetched_at INTO v_stored_rate, v_rate_time
+              FROM currency_exchange_rates
+             WHERE base_currency = v_sender_currency AND quote_currency = v_receiver_currency;
+            IF v_stored_rate IS NULL OR v_rate_time < UTC_TIMESTAMP() - INTERVAL 24 HOUR THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A current exchange rate is unavailable';
+            END IF;
+            IF NEW.exchange_rate <> v_stored_rate OR NEW.received_amount IS NULL OR NEW.conversion_fee < 0
+               OR NOT (NEW.source_currency <=> v_sender_currency) OR NOT (NEW.target_currency <=> v_receiver_currency)
+               OR NEW.conversion_fee <> ROUND(ROUND(NEW.amount * NEW.exchange_rate, 2) * 0.01, 2)
+               OR NEW.received_amount <> ROUND(NEW.amount * NEW.exchange_rate, 2) - NEW.conversion_fee THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Cross-currency transfer requires valid FX quote metadata';
+            END IF;
+        ELSEIF NEW.exchange_rate <> 1 OR COALESCE(NEW.received_amount, NEW.amount) <> NEW.amount OR NEW.conversion_fee <> 0 THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Same-currency transfer must not apply FX conversion or fee';
         END IF;
         IF NEW.amount > v_remaining THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Weekly transfer limit exceeded';
@@ -323,6 +387,11 @@ BEGIN
     IF NEW.type <> OLD.type OR NEW.amount <> OLD.amount
        OR NOT (NEW.sender_id <=> OLD.sender_id)
        OR NOT (NEW.receiver_id <=> OLD.receiver_id)
+       OR NOT (NEW.received_amount <=> OLD.received_amount)
+       OR NOT (NEW.exchange_rate <=> OLD.exchange_rate)
+       OR NOT (NEW.conversion_fee <=> OLD.conversion_fee)
+       OR NOT (NEW.source_currency <=> OLD.source_currency)
+       OR NOT (NEW.target_currency <=> OLD.target_currency)
        OR NEW.created_at <> OLD.created_at THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only transaction status can be changed';
     END IF;
@@ -338,6 +407,7 @@ BEGIN
     DECLARE v_sender_remaining DECIMAL(15,2) DEFAULT NULL;
     DECLARE v_receiver_status VARCHAR(10) DEFAULT NULL;
     DECLARE v_bank_id BIGINT UNSIGNED DEFAULT NULL;
+    DECLARE v_target_amount DECIMAL(15,2) DEFAULT 0.00;
     DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_bank_id = NULL;
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
     BEGIN
@@ -399,7 +469,8 @@ BEGIN
              WHERE wallet_id = NEW.sender_id;
         END IF;
         IF NEW.receiver_id IS NOT NULL THEN
-            UPDATE wallets SET balance = balance + NEW.amount WHERE wallet_id = NEW.receiver_id;
+            SET v_target_amount = COALESCE(NEW.received_amount, NEW.amount);
+            UPDATE wallets SET balance = balance + v_target_amount WHERE wallet_id = NEW.receiver_id;
         END IF;
         SET @allow_balance_update = 0;
     END IF;
@@ -430,5 +501,61 @@ BEFORE DELETE ON audit_logs
 FOR EACH ROW
 BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Audit logs cannot be deleted';
+END$$
+DELIMITER ;
+
+
+-- ------------------------------------------------------------
+-- Assignment 5: audit every actual wallet balance change.
+-- ------------------------------------------------------------
+DROP TRIGGER IF EXISTS trg_wallets_after_balance_update;
+DELIMITER $$
+CREATE TRIGGER trg_wallets_after_balance_update
+AFTER UPDATE ON wallets
+FOR EACH ROW
+BEGIN
+    IF NOT (NEW.balance <=> OLD.balance) THEN
+        INSERT INTO audit_logs(
+            user_id, wallet_id, transaction_id, action, balance_before, balance_after
+        ) VALUES (
+            NEW.user_id, NEW.wallet_id, NULL, 'BALANCE_CHANGE', OLD.balance, NEW.balance
+        );
+    END IF;
+END$$
+DELIMITER ;
+
+
+-- ============================================================
+-- CURRENCY RULES: the supported currencies are fixed (VND, USD, EUR).
+-- Nobody can add a currency (CHECK + PK), delete one, or rename one.
+-- ============================================================
+DROP TRIGGER IF EXISTS trg_currency_rules_before_insert;
+DROP TRIGGER IF EXISTS trg_currency_rules_before_update;
+DROP TRIGGER IF EXISTS trg_currency_rules_before_delete;
+DELIMITER $$
+CREATE TRIGGER trg_currency_rules_before_insert
+BEFORE INSERT ON currency_rules
+FOR EACH ROW
+BEGIN
+    IF NEW.currency NOT IN ('VND','USD','EUR') THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Unsupported currency: new currencies cannot be added';
+    END IF;
+END$$
+CREATE TRIGGER trg_currency_rules_before_update
+BEFORE UPDATE ON currency_rules
+FOR EACH ROW
+BEGIN
+    IF NEW.currency <> OLD.currency THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Unsupported currency: a currency code cannot be changed';
+    END IF;
+END$$
+CREATE TRIGGER trg_currency_rules_before_delete
+BEFORE DELETE ON currency_rules
+FOR EACH ROW
+BEGIN
+    SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Unsupported currency: currencies cannot be removed';
 END$$
 DELIMITER ;

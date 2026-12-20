@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from src.common.errors import ServiceError
 
 MAX_AMOUNT = Decimal("9999999999999.99")  # DECIMAL(15,2)
-CURRENCIES = ("VND", "USD")
+CURRENCIES = ("VND", "USD", "EUR")
 TX_TYPES = ("DEPOSIT", "WITHDRAW", "TRANSFER")
 TX_STATUSES = ("PENDING", "SUCCESS", "FAIL")
 SEXES = ("MALE", "FEMALE", "OTHER")
@@ -47,7 +47,7 @@ def validate_password(value):
 def parse_currency(value):
     v = (value or "").strip().upper()
     if v not in CURRENCIES:
-        raise ServiceError("CURRENCY_UNSUPPORTED", "Only VND and USD wallets are supported.")
+        raise ServiceError("CURRENCY_UNSUPPORTED", "Only VND, USD and EUR wallets are supported.")
     return v
 
 

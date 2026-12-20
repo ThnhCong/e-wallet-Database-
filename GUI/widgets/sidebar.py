@@ -37,7 +37,7 @@ class Sidebar(QFrame):
         ]
         for icon, label, route in items: self._add_item(menu_layout, icon, label, route)
         self._section(menu_layout, "MY ACCOUNT")
-        for icon, label, route in [("♙", "Account profile", "profile"), ("✧", "Personal details", "personal_details"), ("⚙", "Security settings", "settings")]:
+        for icon, label, route in [("♙", "Account profile", "profile"), ("✧", "Personal details", "personal_details"), ("⚙", "Settings", "settings")]:
             self._add_item(menu_layout, icon, label, route)
         if is_admin:
             self._section(menu_layout, "ADMINISTRATION")

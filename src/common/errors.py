@@ -18,9 +18,16 @@ _RULES = [  # (doan thong bao cua trigger, viet thuong) -> (code, thong bao)   {
     ("wallet is locked", "WALLET_LOCKED", "The wallet is locked."),
     ("insufficient balance", "INSUFFICIENT_BALANCE", "{op} failed: Insufficient balance."),
     ("weekly transfer limit exceeded", "LIMIT_EXCEEDED", "{op} failed: The weekly transfer limit has been exceeded."),
-    ("same currency", "CURRENCY_MISMATCH", "The two wallets must use the same currency."),
+    ("below the minimum for the source currency", "TRANSFER_MINIMUM", "The transfer amount is below the minimum for the source currency."),
+    ("deposit amount is below the minimum", "DEPOSIT_MINIMUM", "The deposit amount is below the minimum for this wallet's currency (50,000 VND / 5 USD / 5 EUR)."),
+    ("withdrawal amount is below the minimum", "WITHDRAW_MINIMUM", "The withdrawal amount is below the minimum for this wallet's currency (50,000 VND / 5 USD / 5 EUR). Withdrawing the whole balance is always allowed."),
+    ("exchange rate is unavailable", "FX_RATE_UNAVAILABLE", "A current exchange rate is unavailable."),
+    ("have different currencies", "CURRENCY_MISMATCH", "The wallets use different currencies. Convert the money to the same currency first (use \"Get exchange quote\" and transfer with the conversion)."),
+    ("new currencies cannot be added", "CURRENCY_UNSUPPORTED", "Only VND, USD and EUR are supported; currencies cannot be added."),
+    ("FX quote metadata", "FX_QUOTE_INVALID", "The cross-currency quote is invalid. Request a new quote."),
     ("cannot be the same wallet", "SAME_WALLET", "You cannot transfer to the same wallet."),
-    ("unsupported currency", "CURRENCY_UNSUPPORTED", "Only VND and USD wallets are supported."),
+    ("TRANSFER requires two different wallets", "SAME_WALLET", "You cannot transfer to the same wallet."),
+    ("unsupported currency", "CURRENCY_UNSUPPORTED", "Only VND, USD and EUR wallets are supported."),
     ("balance can only be changed", "INTERNAL", "Internal error: the balance cannot be edited directly."),
     ("bank does not exist", "BANK_NOT_FOUND", "The bank does not exist."),
     ("bank has linked accounts", "BANK_IN_USE", "This bank cannot be deleted because customer wallets are linked to it."),
@@ -36,7 +43,7 @@ def translate_db_error(exc, operation="Operation"):
     text = str(exc.args[1]) if len(exc.args) > 1 else str(exc)
     low = text.lower()
     for fragment, code, msg in _RULES:
-        if fragment in low:
+        if fragment.lower() in low:
             return ServiceError(code, msg.format(op=operation))
     if errno == 1062:
         if "bank" in low or "uq_banks_name" in low:

@@ -19,7 +19,7 @@ INSERT INTO users(user_name, password_hash, email, phone) VALUES
  ('Le Van Cuong', SHA2('123456',256), 'cuong@example.com', '0901000003');
 
 INSERT INTO wallets(user_id, currency) VALUES
- (2,'VND'), (2,'USD'), (3,'VND'), (4,'VND'), (4,'USD');
+ (2,'VND'), (2,'USD'), (3,'VND'), (4,'VND'), (4,'USD'), (2,'EUR');
 
 INSERT INTO user_profiles(user_id, date_of_birth, age, sex, address, job, country) VALUES
  (2, '1998-04-12', 1, 'MALE', '12 Nguyen Hue, Ho Chi Minh City', 'Software engineer', 'Vietnam'),
@@ -31,7 +31,8 @@ INSERT INTO bank_accounts(wallet_id, bank_id, account_number, status) VALUES
  (1,2,'012345678902','SUCCESS'),
  (2,4,'012345678905','SUCCESS'),
  (3,1,'012345678903','SUCCESS'),
- (4,3,'012345678904','SUCCESS');
+ (4,3,'012345678904','SUCCESS'),
+ (6,5,'012345678906','SUCCESS');
 
 -- Each transaction is created as PENDING and settled to SUCCESS.
 INSERT INTO transactions(sender_id, receiver_id, type, amount) VALUES (NULL,1,'DEPOSIT',5000000.00);
@@ -41,6 +42,10 @@ UPDATE transactions SET status='SUCCESS' WHERE transaction_id=@tx1;
 INSERT INTO transactions(sender_id, receiver_id, type, amount) VALUES (NULL,2,'DEPOSIT',300.00);
 SET @tx2 = LAST_INSERT_ID();
 UPDATE transactions SET status='SUCCESS' WHERE transaction_id=@tx2;
+
+INSERT INTO transactions(sender_id, receiver_id, type, amount) VALUES (NULL,6,'DEPOSIT',250.00);
+SET @tx_eur = LAST_INSERT_ID();
+UPDATE transactions SET status='SUCCESS' WHERE transaction_id=@tx_eur;
 
 INSERT INTO transactions(sender_id, receiver_id, type, amount) VALUES (NULL,3,'DEPOSIT',2000000.00);
 SET @tx3 = LAST_INSERT_ID();
@@ -59,6 +64,7 @@ INSERT INTO audit_logs(user_id, wallet_id, transaction_id, action) VALUES
  (2,1,NULL,'CREATE_WALLET'),
  (2,1,NULL,'LINK_BANK'),
  (2,1,@tx4,'TRANSFER'),
+ (2,6,@tx_eur,'DEPOSIT'),
  (3,3,@tx4,'TRANSFER_RECEIVED'),
  (3,3,@tx5,'WITHDRAW');
 

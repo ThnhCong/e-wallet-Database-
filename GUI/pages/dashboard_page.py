@@ -19,8 +19,9 @@ class DashboardPage(Page):
         self.wallet_count = BalanceCard("ACTIVE WALLETS", "—")
         self.balance_vnd = BalanceCard("TOTAL BALANCE · VND", "—")
         self.balance_usd = BalanceCard("TOTAL BALANCE · USD", "—")
+        self.balance_eur = BalanceCard("TOTAL BALANCE · EUR", "—")
         self.tx_count = BalanceCard("RECENT TRANSACTIONS", "—")
-        for card in [self.wallet_count, self.balance_vnd, self.balance_usd, self.tx_count]: cards.addWidget(card)
+        for card in [self.wallet_count, self.balance_vnd, self.balance_usd, self.balance_eur, self.tx_count]: cards.addWidget(card)
         self.layout.addLayout(cards)
         row = QHBoxLayout(); row.addWidget(self.section_label("Recent transactions")); row.addStretch()
         row.addWidget(make_button("Refresh overview", self.refresh, "SecondaryButton"))
@@ -37,7 +38,7 @@ class DashboardPage(Page):
     def _render_summary(self, data):
         wallets = data.get("wallets") or []
         txs = data.get("transactions") or []
-        total = {"VND": 0.0, "USD": 0.0}
+        total = {"VND": 0.0, "USD": 0.0, "EUR": 0.0}
         active = 0
         for wallet in wallets:
             currency = wallet["currency"]
@@ -46,6 +47,7 @@ class DashboardPage(Page):
         self.wallet_count.set_value(f"{active} / {len(wallets)}")
         self.balance_vnd.set_value(money(total.get("VND", 0), "VND"))
         self.balance_usd.set_value(money(total.get("USD", 0), "USD"))
+        self.balance_eur.set_value(money(total.get("EUR", 0), "EUR"))
         self.tx_count.set_value(len(txs))
         self.hero_title.setText(f"Welcome back, {self.state.user.get('user_name', 'there')}.")
         self.table.set_rows(txs)

@@ -137,7 +137,7 @@ def do_register():
     password = ask("Password (>=6 chars): ")
     email = ask("Email: ")
     phone = ask("Phone: ")
-    currency = ask("Create an initial wallet? VND/USD (Enter to skip): ") or None
+    currency = ask("Create an initial wallet? VND/USD/EUR (Enter to skip): ") or None
 
     user_id = run(lambda c: c.users.register(name, password, email, phone, currency))
     if user_id:
@@ -230,7 +230,7 @@ def do_view_wallet(user):
 
 
 def do_create_wallet(user):
-    currency = ask("Currency (VND/USD): ")
+    currency = ask("Currency (VND/USD/EUR): ")
 
     wallet = run(lambda c: c.wallets.create_wallet(user["user_id"], currency))
     if wallet:

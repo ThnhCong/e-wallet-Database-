@@ -24,7 +24,7 @@ READ_OPERATIONS = {
     "admin_transaction_detail", "admin_audit_logs", "user_profile", "banks",
     "bank_accounts", "statistics", "admin_user_profile", "admin_user_profiles",
     "admin_bank_accounts", "admin_partner_banks", "admin_bank_statistics",
-    "admin_system_statistics", "dashboard_summary", "bank_page_data",
+    "admin_system_statistics", "dashboard_summary", "bank_page_data", "exchange_quote",
 }
 
 
@@ -219,6 +219,7 @@ class Api:
     def deposit(self, user_id, wallet_id, amount): return self._request("deposit", wallet_id=wallet_id, amount=amount)
     def withdraw(self, user_id, wallet_id, amount): return self._request("withdraw", wallet_id=wallet_id, amount=amount)
     def transfer(self, user_id, sender_id, receiver_id, amount): return self._request("transfer", sender_id=sender_id, receiver_id=receiver_id, amount=amount)
+    def exchange_quote(self, user_id, sender_id, receiver_id, amount): return self._request("exchange_quote", sender_id=sender_id, receiver_id=receiver_id, amount=amount)
     def history(self, user_id, tx_type=None, status=None, limit=100): return self._request("history", tx_type=tx_type, status=status, limit=limit)
     def transaction_detail(self, user_id, transaction_id): return self._request("transaction_detail", transaction_id=transaction_id)
     def activity(self, user_id, action=None, limit=100): return self._request("activity", action=action, limit=limit)

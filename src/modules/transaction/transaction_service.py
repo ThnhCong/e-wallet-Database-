@@ -36,7 +36,33 @@ class TransactionService:
         receiver = parse_id(receiver_wallet_id, "Receiver wallet")
         if sender == receiver:
             raise ServiceError("SAME_WALLET", "You cannot transfer to the same wallet.")
-        return self._execute("Transfer", TRANSFER, user_id, sender, receiver, parse_amount(amount))
+        amount = parse_amount(amount)
+        # The stored procedure owns START TRANSACTION / COMMIT / ROLLBACK and
+        # settles both wallets atomically using the latest persisted FX quote.
+        with db_transaction(self.conn, "Prepare currency transfer"):
+            wallets = self.wallet_repo.lock_wallets(sender, receiver)
+            if sender not in wallets or receiver not in wallets:
+                raise ServiceError("WALLET_NOT_FOUND", "The sender or receiver wallet does not exist.")
+            if wallets[sender]["user_id"] != user_id:
+                raise ServiceError("FORBIDDEN", "This wallet does not belong to you.")
+            if self.bank_repo is not None:
+                for wid in (sender, receiver):
+                    if not self.bank_repo.has_active_link(wid):
+                        raise ServiceError("BANK_NOT_LINKED", f"Wallet #{wid} must be linked to an active partner bank before transacting.")
+            # End this read/lock transaction before the procedure starts its own transaction.
+        result_rows = self.tx_repo.call("sp_ChuyenTien", (sender, receiver, amount))
+        self.conn.commit()
+        result = result_rows[0] if result_rows else {}
+        tx_id = result.get("transaction_id")
+        with db_transaction(self.conn, "Record transfer audit"):
+            self.audit.record(user_id, AuditAction.TRANSFER, wallet_id=sender, transaction_id=tx_id)
+            self.audit.record(wallets[receiver]["user_id"], AuditAction.TRANSFER_RECEIVED, wallet_id=receiver, transaction_id=tx_id)
+            wallet = self.wallet_repo.get_wallet_by_id(sender)
+        return {"transaction_id": tx_id, "type": TRANSFER, "status": "SUCCESS",
+                "amount": result.get("source_amount", amount), "received_amount": result.get("received_amount"),
+                "exchange_rate": result.get("exchange_rate"), "conversion_fee": result.get("conversion_fee"),
+                "source_currency": result.get("source_currency"), "target_currency": result.get("target_currency"),
+                "wallet_id": sender, "balance": wallet["balance"], "remain_limit_week": wallet["remain_limit_week"]}
 
     def _execute(self, operation, tx_type, user_id, sender_id, receiver_id, amount):
         """Trinh tu chung cua 1 giao dich tai chinh trong 1 giao dich DB."""
