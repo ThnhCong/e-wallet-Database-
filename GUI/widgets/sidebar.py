@@ -24,21 +24,29 @@ class Sidebar(QFrame):
         layout.addWidget(tagline)
         layout.addSpacing(22)
 
-        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll = QScrollArea()
+        scroll.setObjectName("SidebarScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        menu = QWidget(); menu_layout = QVBoxLayout(menu); menu_layout.setContentsMargins(0, 0, 4, 0); menu_layout.setSpacing(5)
+        scroll.setStyleSheet("background: transparent; border: none;")
+        scroll.viewport().setObjectName("SidebarViewport")
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.viewport().setStyleSheet("background: transparent;")
+        menu = QWidget()
+        menu.setObjectName("SidebarMenu")
+        menu.setAutoFillBackground(False)
+        menu.setStyleSheet("background: transparent;")
+        menu_layout = QVBoxLayout(menu); menu_layout.setContentsMargins(0, 0, 4, 0); menu_layout.setSpacing(5)
         self._section(menu_layout, "PERSONAL SPACE")
         items = [
             ("◈", "Overview", "dashboard"), ("▣", "My wallets", "wallets"),
             ("＋", "Add money", "deposit"), ("↗", "Withdraw", "withdraw"),
             ("⇄", "Transfer", "transfer"), ("▤", "Transactions", "history"),
-            ("⌂", "Bank connections", "banks"), ("◷", "My insights", "statistics"),
+            ("⌂", "Bank connections", "banks"),
             ("◎", "Account activity", "activity"),
         ]
         for icon, label, route in items: self._add_item(menu_layout, icon, label, route)
-        self._section(menu_layout, "MY ACCOUNT")
-        for icon, label, route in [("♙", "Account profile", "profile"), ("✧", "Personal details", "personal_details"), ("⚙", "Settings", "settings")]:
-            self._add_item(menu_layout, icon, label, route)
         if is_admin:
             self._section(menu_layout, "ADMINISTRATION")
             admin_items = [

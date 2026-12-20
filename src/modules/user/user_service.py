@@ -62,9 +62,9 @@ class UserService:
             current = self.user_repo.view_user_by_id(user_id)
             if current is None:
                 raise ServiceError("USER_NOT_FOUND", "The user does not exist.")
-            name = require_text(user_name, "Name", 100) if user_name else current["user_name"]
-            mail = validate_email(email) if email else current["email"]
-            tel = validate_phone(phone) if phone else current["phone"]
+            name = require_text(user_name, "Name", 100) if user_name is not None else current["user_name"]
+            mail = validate_email(email) if email is not None else current["email"]
+            tel = validate_phone(phone) if phone is not None else current["phone"]
             self.user_repo.update_profile(user_id, name, mail, tel)
             self.audit.record(user_id, AuditAction.UPDATE_PROFILE)
             return self.user_repo.view_user_by_id(user_id)
